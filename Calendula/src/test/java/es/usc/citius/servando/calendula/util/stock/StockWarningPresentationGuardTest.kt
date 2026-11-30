@@ -57,6 +57,16 @@ class StockWarningPresentationGuardTest {
     }
 
     @Test
+    fun stockAtAndAboveIntegerBoundaryCannotBeClampedToIntMax() {
+        val largestFloatBelowIntMax = 2147483520f
+        val firstFloatOutsideIntRange = 2147483648f
+        assertEquals("2147483520", StockDisplayUtils.displayableQuantity(largestFloatBelowIntMax))
+        assertEquals(firstFloatOutsideIntRange.toString(),
+            StockDisplayUtils.displayableQuantity(firstFloatOutsideIntRange))
+        assertEquals(Float.MAX_VALUE.toString(), StockDisplayUtils.displayableQuantity(Float.MAX_VALUE))
+    }
+
+    @Test
     fun invalidOrDisabledInventorySuppressesMisleadingWarning() {
         assertNull(StockDisplayUtils.displayableQuantity(null))
         assertNull(StockDisplayUtils.displayableQuantity(-1f))
