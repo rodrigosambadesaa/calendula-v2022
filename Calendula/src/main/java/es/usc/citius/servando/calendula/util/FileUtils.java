@@ -62,6 +62,7 @@ public class FileUtils {
                 || finalName.isEmpty() || ".".equals(finalName) || "..".equals(finalName)
                 || !new File(finalName).getName().equals(finalName)
                 || finalName.indexOf('\\') >= 0
+                || finalName.indexOf(0) >= 0
                 || !cacheDirectory.isDirectory()) {
             throw new IOException("Invalid private asset cache destination");
         }
@@ -71,6 +72,7 @@ public class FileUtils {
             try (FileOutputStream output = new FileOutputStream(stage)) {
                 byte[] buffer = new byte[8192];
                 int zeroReads = 0;
+                boolean copiedBytes = false;
                 int read;
                 while ((read = in.read(buffer)) != -1) {
                     if (read == 0) {
@@ -81,6 +83,12 @@ public class FileUtils {
                     }
                     zeroReads = 0;
                     output.write(buffer, 0, read);
+                    copiedBytes = true;
+                }
+                // The bundled database archive must contain at least one byte.
+                // Never replace a complete cached catalog with an empty asset.
+                if (!copiedBytes) {
+                    throw new IOException("Bundled asset is empty");
                 }
             }
             // Same-directory rename is atomic on Android filesystems. Never
