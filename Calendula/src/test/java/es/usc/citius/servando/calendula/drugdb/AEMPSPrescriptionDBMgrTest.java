@@ -139,6 +139,18 @@ public class AEMPSPrescriptionDBMgrTest {
     }
 
     @Test
+    public void shortNameRejectsFractionalSuffixButFindsLaterStandaloneDose() {
+        Prescription prescription = new Prescription();
+        prescription.setDose("5 mg");
+        prescription.setName("PRODUCTO 1.5 MG");
+        assertEquals("PRODUCTO 1.5 MG", manager.shortName(prescription));
+        prescription.setName("PRODUCTO 1,5 MG");
+        assertEquals("PRODUCTO 1,5 MG", manager.shortName(prescription));
+        prescription.setName("PRODUCTO 1,5 5 MG");
+        assertEquals("PRODUCTO 1,5", manager.shortName(prescription));
+    }
+
+    @Test
     public void shortNameDoesNotConfuseDoseInAlphaNumericIdentifier() {
         Prescription prescription = new Prescription();
         prescription.setName("SERIE N5 COMPUESTO");

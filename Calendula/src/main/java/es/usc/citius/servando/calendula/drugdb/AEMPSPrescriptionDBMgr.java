@@ -129,7 +129,13 @@ public class AEMPSPrescriptionDBMgr extends PrescriptionDBMgr {
                     && (originalName.charAt(end) == '.'
                             || originalName.charAt(end) == ',')
                     && Character.isDigit(originalName.charAt(end + 1));
-            if (index > 0 && leftBoundary && rightBoundary && !decimalContinuation) {
+            // Likewise, "5" is not a standalone dose in "1.5" or "1,5".
+            boolean decimalPrefix = index >= 2
+                    && (originalName.charAt(index - 1) == '.'
+                            || originalName.charAt(index - 1) == ',')
+                    && Character.isDigit(originalName.charAt(index - 2));
+            if (index > 0 && leftBoundary && rightBoundary
+                    && !decimalContinuation && !decimalPrefix) {
                 String displayName = originalName.substring(0, index).trim();
                 if (!displayName.isEmpty()) {
                     return displayName;
