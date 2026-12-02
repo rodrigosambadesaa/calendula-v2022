@@ -113,7 +113,14 @@ public class AEMPSPrescriptionDBMgr extends PrescriptionDBMgr {
             return originalName;
         }
 
-        final String doseToken = rawDose.trim().split("\\s+", 2)[0];
+        final String[] doseParts = rawDose.trim().split("\\s+", 2);
+        // A bare number is not sufficient evidence of a dose: it can be part
+        // of a medicine's name. Require a matching unit before shortening.
+        if (doseParts.length != 2 || !doseParts[0].matches("[0-9]+([.,][0-9]+)?")) {
+            return originalName;
+        }
+        final String doseToken = doseParts[0];
+        final String doseUnit = doseParts[1].split("\\s+", 2)[0];
         // The numeric part of a dose may also occur inside a brand or a
         // different strength (e.g. B12 with dose "12 mg", or 100 mg when the
         // selected dose is "10 mg"). Never truncate at such substrings.
@@ -134,7 +141,22 @@ public class AEMPSPrescriptionDBMgr extends PrescriptionDBMgr {
                     && (originalName.charAt(index - 1) == '.'
                             || originalName.charAt(index - 1) == ',')
                     && Character.isDigit(originalName.charAt(index - 2));
-            if (index > 0 && leftBoundary && rightBoundary
+            int unitStart = end;
+            while (unitStart < originalName.length()
+                    && Character.isWhitespace(originalName.charAt(unitStart))) {
+                unitStart++;
+            }
+            final int unitEnd = unitStart + doseUnit.length();
+            // Do not mistake "5FU", "5 PLUS", or 5 mg/ml for 5 mg.
+            // Compact spellings such as 5mg remain supported.
+            boolean matchingUnit = unitEnd <= originalName.length()
+                    && originalName.regionMatches(true, unitStart, doseUnit, 0, doseUnit.length())
+                    && (unitEnd == originalName.length()
+                        || (!Character.isLetterOrDigit(originalName.charAt(unitEnd))
+                            && originalName.charAt(unitEnd) != '/'
+                            && originalName.charAt(unitEnd) != 'µ'
+                            && originalName.charAt(unitEnd) != 'μ'));
+            if (index > 0 && leftBoundary && rightBoundary && matchingUnit
                     && !decimalContinuation && !decimalPrefix) {
                 String displayName = originalName.substring(0, index).trim();
                 if (!displayName.isEmpty()) {

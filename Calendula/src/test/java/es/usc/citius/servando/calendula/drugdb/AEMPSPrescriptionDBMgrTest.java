@@ -159,6 +159,29 @@ public class AEMPSPrescriptionDBMgrTest {
     }
 
     @Test
+    public void shortNameRequiresMatchingUnitBeforeRemovingStrength() {
+        Prescription prescription = new Prescription();
+        prescription.setDose("5 mg");
+        for (String name : new String[]{
+                "PRODUCTO 5FU", "PRODUCTO 5 PLUS", "PRODUCTO 5",
+                "PRODUCTO 5 MG/ML", "PRODUCTO 5 MGC"
+        }) {
+            prescription.setName(name);
+            assertEquals(name, manager.shortName(prescription));
+        }
+        prescription.setName("PRODUCTO 5FU 5 MG COMPRIMIDOS");
+        assertEquals("PRODUCTO 5FU", manager.shortName(prescription));
+    }
+
+    @Test
+    public void shortNamePreservesAmbiguousDoseWithoutUnit() {
+        Prescription prescription = new Prescription();
+        prescription.setDose("5");
+        prescription.setName("PRODUCTO 5 PLUS");
+        assertEquals("PRODUCTO 5 PLUS", manager.shortName(prescription));
+    }
+
+    @Test
     public void shortNameHandlesMissingPrescription() {
         assertNull(manager.shortName(null));
     }
