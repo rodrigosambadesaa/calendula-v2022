@@ -40,7 +40,13 @@ class LibraryEncryptionProvider(private val encryptionManager: EncryptionManager
     }
 
     private fun base64Decode(text: String): ByteArray {
-        return Base64.decode(text, Base64.NO_WRAP)
+        val decoded = Base64.decode(text, Base64.NO_WRAP)
+        // Android's decoder tolerates some noncanonical input. Only accept
+        // the exact representation written by encodeEncryptedData.
+        require(decoded.isNotEmpty() && base64Encode(decoded) == text) {
+            "Invalid encrypted field encoding"
+        }
+        return decoded
     }
 
     private fun encodeEncryptedData(data: EncryptionManager.EncryptedData): String {
@@ -53,9 +59,15 @@ class LibraryEncryptionProvider(private val encryptionManager: EncryptionManager
         }
     }
 
-    private fun decodeEncryptedText(text: String): EncryptionManager.EncryptedData {
+    internal fun decodeEncryptedText(text: String): EncryptionManager.EncryptedData {
         val result = EncryptionManager.EncryptedData()
-        val parts = text.split(DELIMITER.toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray()
+        // Preserve empty trailing fields and reject additional components.
+        // Two fields (IV + ciphertext) and three fields (with MAC) are the
+        // existing on-disk formats; the encryption library validates crypto.
+        val parts = text.split(DELIMITER, limit = 4)
+        require(parts.size in 2..3 && parts.all { it.isNotEmpty() }) {
+            "Invalid encrypted data structure"
+        }
         result.iv = base64Decode(parts[0])
         result.encryptedData = base64Decode(parts[1])
 
