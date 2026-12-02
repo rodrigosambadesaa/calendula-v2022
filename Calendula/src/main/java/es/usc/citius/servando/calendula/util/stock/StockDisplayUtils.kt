@@ -78,7 +78,8 @@ object StockDisplayUtils {
     /** Unsafe/disabled amounts are not suitable for an inventory warning. */
     internal fun displayableQuantity(stock: Float?): String? {
         if (stock == null || !stock.isFinite() || stock < 0f) return null
-        return if (stock <= Int.MAX_VALUE && stock == stock.toInt().toFloat())
+        // Float rounds Int.MAX_VALUE up to 2^31; compare in Double before narrowing.
+        return if (stock.toDouble() <= Int.MAX_VALUE.toDouble() && stock == stock.toInt().toFloat())
             stock.toInt().toString() else stock.toString()
     }
 
