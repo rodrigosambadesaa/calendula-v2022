@@ -174,6 +174,37 @@ public class AEMPSPrescriptionDBMgrTest {
     }
 
     @Test
+    public void shortNamePreservesConcentrationWithWhitespaceAroundSlash() {
+        Prescription prescription = new Prescription();
+        prescription.setDose("5 mg");
+        for (String name : new String[]{
+                "PRODUCTO 5 MG / ML", "PRODUCTO 5 MG/ ML",
+                "PRODUCTO 5 MG\t/ML", "PRODUCTO 5 MG\u00a0/ML",
+                "PRODUCTO 5 MG / 1 ML"
+        }) {
+            prescription.setName(name);
+            assertEquals(name, manager.shortName(prescription));
+        }
+        prescription.setName("PRODUCTO 5 MG COMPRIMIDOS");
+        assertEquals("PRODUCTO", manager.shortName(prescription));
+        prescription.setDose("5 mg / ml");
+        prescription.setName("PRODUCTO 5 MG COMPRIMIDOS");
+        assertEquals("PRODUCTO 5 MG COMPRIMIDOS", manager.shortName(prescription));
+    }
+
+    @Test
+    public void shortNameDoesNotTreatConcentrationDenominatorAsStandaloneDose() {
+        Prescription prescription = new Prescription();
+        prescription.setDose("5 ml");
+        for (String name : new String[]{
+                "PRODUCTO 10 MG/5 ML", "PRODUCTO 10 MG / 5 ML"
+        }) {
+            prescription.setName(name);
+            assertEquals(name, manager.shortName(prescription));
+        }
+    }
+
+    @Test
     public void shortNamePreservesAmbiguousDoseWithoutUnit() {
         Prescription prescription = new Prescription();
         prescription.setDose("5");
