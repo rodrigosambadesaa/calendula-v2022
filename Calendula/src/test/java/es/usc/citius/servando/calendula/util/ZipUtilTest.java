@@ -14,6 +14,10 @@ import java.io.File;
 import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FilterInputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.zip.ZipEntry;
@@ -28,6 +32,211 @@ public class ZipUtilTest {
 
     @Rule
     public TemporaryFolder temp = new TemporaryFolder();
+
+    @Test
+    public void zipEntryCopyFailsAfterBoundedStallWithoutManufacturingBytes()
+            throws Exception {
+        final int[] bulkReads = {0};
+        InputStream stalled = new InputStream() {
+            @Override
+            public int read() {
+                throw new AssertionError("ZIP copy must not invent single-byte progress");
+            }
+            @Override
+            public int read(byte[] bytes, int offset, int length) {
+                bulkReads[0]++;
+                return 0;
+            }
+        };
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try {
+            ZipUtil.copyEntryLimited(stalled, out, 64);
+            fail("ZIP stream that never progresses must fail closed");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("no progress"));
+        }
+        assertEquals(4, bulkReads[0]);
+        assertEquals(0, out.size());
+    }
+
+    @Test
+    public void zipEntryCopyPreservesNulBytesAfterTemporaryStalls() throws Exception {
+        byte[] expected = new byte[]{'A', 0, 'B'};
+        InputStream intermittent = new ByteArrayInputStream(expected) {
+            private int stalledReads = 2;
+            @Override
+            public synchronized int read(byte[] bytes, int off, int len) {
+                if (stalledReads-- > 0) {
+                    return 0;
+                }
+                return super.read(bytes, off, len);
+            }
+        };
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        assertEquals(3L, ZipUtil.copyEntryLimited(intermittent, out, 3L));
+        org.junit.Assert.assertArrayEquals(expected, out.toByteArray());
+    }
+
+    @Test
+    public void zipEntryCopyRejectsLimitOverflowBeforeWritingExcessBytes()
+            throws Exception {
+        byte[] entry = new byte[]{1, 2, 3, 4};
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try {
+            ZipUtil.copyEntryLimited(new ByteArrayInputStream(entry), out, 3L);
+            fail("ZIP entry must never bypass global uncompressed budget");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("byte limit"));
+        }
+        assertEquals(0, out.size());
+        assertEquals(0L, ZipUtil.copyEntryLimited(
+                new ByteArrayInputStream(new byte[0]),
+                new ByteArrayOutputStream(), 0L));
+    }
+
+    @Test
+    public void failedLaterCommitRestoresExistingFilesAndRemovesNewEntries()
+            throws Exception {
+        File stage = temp.newFolder("rollback-stage");
+        File destination = temp.newFolder("rollback-target");
+        File existingA = new File(destination, "AEMPS.sql");
+        File existingB = new File(destination, "AEMPS.metadata");
+        writeUtf8(existingA, "trusted A");
+        writeUtf8(existingB, "trusted B");
+        File newDirectory = new File(destination, "new");
+        File newEntry = new File(newDirectory, "candidate.sql");
+
+        File stagedA = new File(stage, "replacement-A");
+        File stagedNew = new File(stage, "replacement-new");
+        writeUtf8(stagedA, "unverified A");
+        writeUtf8(stagedNew, "unverified new");
+
+        // Simulate a late rename failure *after* replacing A, installing
+        // a new entry and moving B into its rollback backup.
+        File missingStagedB = new File(stage, "missing-replacement");
+        try {
+            ZipUtil.commitStagedFiles(
+                    java.util.Arrays.asList(stagedA, stagedNew, missingStagedB),
+                    java.util.Arrays.asList(existingA, newEntry, existingB),
+                    java.util.Collections.singletonList(newDirectory),
+                    stage, destination.getCanonicalPath());
+            fail("A missing final staged entry must roll back earlier commits");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("commit staged ZIP entry"));
+        }
+
+        assertEquals("trusted A", readUtf8(existingA));
+        assertEquals("trusted B", readUtf8(existingB));
+        assertFalse("New files must not survive a failed commit", newEntry.exists());
+        assertFalse("New directories must be removed after rollback",
+                newDirectory.exists());
+    }
+
+    private static void writeUtf8(File file, String content) throws IOException {
+        try (FileOutputStream output = new FileOutputStream(file)) {
+            output.write(content.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    public void requiredCatalogRejectsMissingSqlWithoutReusingStaleFile()
+            throws Exception {
+        File destination = temp.newFolder("required-catalog-missing");
+        File existing = new File(destination, "AEMPS.sql");
+        writeUtf8(existing, "previous trusted catalog");
+        File archive = temp.newFile("wrong-catalog.zip");
+
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(archive))) {
+            zip.putNextEntry(new ZipEntry("unrelated.sql"));
+            zip.write("not a catalog".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+
+        try {
+            ZipUtil.unzipRequiredFile(archive, destination, "AEMPS.sql");
+            fail("An archive without the required SQL file must not be accepted");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("required single-file catalog"));
+        }
+        assertEquals("previous trusted catalog", readUtf8(existing));
+        assertFalse(new File(destination, "unrelated.sql").exists());
+        assertEquals(1, destination.listFiles().length);
+    }
+
+    @Test
+    public void requiredCatalogRejectsUnexpectedLaterEntryWithoutReplacingSql()
+            throws Exception {
+        File destination = temp.newFolder("required-catalog-extra");
+        File existing = new File(destination, "AEMPS.sql");
+        writeUtf8(existing, "previous trusted catalog");
+        File archive = temp.newFile("unexpected-extra.zip");
+
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(archive))) {
+            zip.putNextEntry(new ZipEntry("AEMPS.sql"));
+            zip.write("new candidate".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+            zip.putNextEntry(new ZipEntry("extra.txt"));
+            zip.write("unexpected".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+
+        try {
+            ZipUtil.unzipRequiredFile(archive, destination, "AEMPS.sql");
+            fail("Extra ZIP entries must invalidate a single-file catalog");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("required single-file catalog"));
+        }
+        assertEquals("previous trusted catalog", readUtf8(existing));
+        assertFalse(new File(destination, "extra.txt").exists());
+        assertEquals(1, destination.listFiles().length);
+    }
+
+    @Test
+    public void requiredCatalogRejectsEmptyArchiveAndZeroLengthSql()
+            throws Exception {
+        File destination = temp.newFolder("required-catalog-empty");
+        File existing = new File(destination, "AEMPS.sql");
+        writeUtf8(existing, "previous trusted catalog");
+        File noEntries = temp.newFile("no-entries.zip");
+        File emptySql = temp.newFile("zero-bytes.zip");
+        try (ZipOutputStream ignored = new ZipOutputStream(new FileOutputStream(noEntries))) {
+            // Valid ZIP archive, without any entries.
+        }
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(emptySql))) {
+            zip.putNextEntry(new ZipEntry("AEMPS.sql"));
+            zip.closeEntry();
+        }
+
+        for (File archive : new File[]{noEntries, emptySql}) {
+            try {
+                ZipUtil.unzipRequiredFile(archive, destination, "AEMPS.sql");
+                fail("Missing or empty SQL must be rejected");
+            } catch (IOException expected) {
+                assertTrue(expected.getMessage().contains("missing or empty"));
+            }
+            assertEquals("previous trusted catalog", readUtf8(existing));
+            assertEquals(1, destination.listFiles().length);
+        }
+    }
+
+    @Test
+    public void requiredCatalogInstallsExactlyOneValidSqlFile() throws Exception {
+        File destination = temp.newFolder("required-catalog-valid");
+        File existing = new File(destination, "AEMPS.sql");
+        writeUtf8(existing, "old");
+        File archive = temp.newFile("valid-required.zip");
+
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(archive))) {
+            zip.putNextEntry(new ZipEntry("AEMPS.sql"));
+            zip.write("new catalog".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+
+        ZipUtil.unzipRequiredFile(archive, destination, "AEMPS.sql");
+        assertEquals("new catalog", readUtf8(existing));
+        assertEquals("No staging or backup directories must remain",
+                1, destination.listFiles().length);
+    }
 
     @Test
     public void unzipExtractsNestedDirectoryEntries() throws Exception {
@@ -229,6 +438,129 @@ public class ZipUtilTest {
         assertEquals("new", readUtf8(existing));
         File[] left = destination.listFiles();
         assertEquals(1, left == null ? 0 : left.length);
+    }
+
+    @Test
+    public void streamCopyAllowsShortTemporaryStallAndKeepsExactPayload() throws Exception {
+        byte[] expected = "synthetic archive bytes".getBytes(StandardCharsets.UTF_8);
+        InputStream zeroOnce = new ByteArrayInputStream(expected) {
+            boolean initiallyStalled = true;
+            @Override
+            public synchronized int read(byte[] bytes, int off, int len) {
+                if (initiallyStalled) {
+                    initiallyStalled = false;
+                    return 0;
+                }
+                return super.read(bytes, off, len);
+            }
+        };
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        ZipUtil.writeToStream(zeroOnce, output, false);
+        assertEquals("synthetic archive bytes",
+                new String(output.toByteArray(), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void permanentlyStalledStreamFailsAndClosesBothResources() throws Exception {
+        final boolean[] closed = new boolean[2];
+        InputStream stalled = new InputStream() {
+            @Override
+            public int read() {
+                return 0;
+            }
+            @Override
+            public int read(byte[] bytes, int off, int len) {
+                return 0;
+            }
+            @Override
+            public void close() {
+                closed[0] = true;
+            }
+        };
+        OutputStream output = new ByteArrayOutputStream() {
+            @Override
+            public void close() throws IOException {
+                super.close();
+                closed[1] = true;
+            }
+        };
+        try {
+            ZipUtil.writeToStream(stalled, output, true);
+            fail("The copy must not spin indefinitely on a broken stream");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("no progress"));
+        }
+        assertTrue("The input must close after failed copy", closed[0]);
+        assertTrue("The output must close after failed copy", closed[1]);
+    }
+
+    @Test
+    public void failedOutputWriteClosesInputAndOutputWhenRequested() throws Exception {
+        final boolean[] closed = new boolean[2];
+        InputStream input = new FilterInputStream(
+                new ByteArrayInputStream("x".getBytes(StandardCharsets.UTF_8))) {
+            @Override
+            public void close() throws IOException {
+                closed[0] = true;
+                super.close();
+            }
+        };
+        OutputStream output = new OutputStream() {
+            @Override
+            public void write(int value) throws IOException {
+                throw new IOException("synthetic storage failure");
+            }
+            @Override
+            public void write(byte[] bytes, int off, int len) throws IOException {
+                throw new IOException("synthetic storage failure");
+            }
+            @Override
+            public void close() {
+                closed[1] = true;
+            }
+        };
+        try {
+            ZipUtil.writeToStream(input, output, true);
+            fail("The injected failed write must propagate");
+        } catch (IOException expected) {
+            assertEquals("synthetic storage failure", expected.getMessage());
+        }
+        assertTrue(closed[0]);
+        assertTrue(closed[1]);
+    }
+
+    @Test
+    public void legacyTextHelperAllowsExactLimitAndMultibyteUtf8() throws Exception {
+        String content = "áé😀";
+        byte[] encoded = content.getBytes(StandardCharsets.UTF_8);
+        assertEquals(content, ZipUtil.writeToString(
+                new ByteArrayInputStream(encoded), content.length()));
+    }
+
+    @Test
+    public void oversizedTextStreamIsRejectedAndInputClosedOnFailure() throws Exception {
+        final boolean[] closed = new boolean[1];
+        InputStream input = new FilterInputStream(
+                new ByteArrayInputStream("123456".getBytes(StandardCharsets.UTF_8))) {
+            @Override
+            public void close() throws IOException {
+                closed[0] = true;
+                super.close();
+            }
+        };
+        try {
+            ZipUtil.writeToString(input, 5);
+            fail("Stream contents exceeded the explicit text budget");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("maximum length"));
+        }
+        assertTrue("The stream should be closed after rejecting oversized text", closed[0]);
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void textStreamCannotBypassItsGlobalMemoryBudget() throws Exception {
+        ZipUtil.writeToString(new ByteArrayInputStream(new byte[0]),
+                ZipUtil.MAX_STREAM_TEXT_CHARS + 1);
     }
 
     @Test(expected = IllegalArgumentException.class)

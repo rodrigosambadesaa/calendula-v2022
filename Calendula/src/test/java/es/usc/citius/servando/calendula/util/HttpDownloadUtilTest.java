@@ -13,12 +13,69 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.io.StringReader;
+import java.net.HttpURLConnection;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 public class HttpDownloadUtilTest {
+
+    @Test
+    public void connectionFailureClosesPartialHttpSocket() throws Exception {
+        HttpURLConnection connection = mock(HttpURLConnection.class);
+        doThrow(new IOException("synthetic connect failure")).when(connection).connect();
+        try {
+            HttpDownloadUtil.configureAndReadStatus(connection);
+            org.junit.Assert.fail("Failed connection must not be usable");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("synthetic connect failure"));
+        }
+        verify(connection).disconnect();
+    }
+
+    @Test
+    public void responseStatusFailureClosesConnectedHttpSocket() throws Exception {
+        HttpURLConnection connection = mock(HttpURLConnection.class);
+        when(connection.getResponseCode()).thenThrow(
+                new IOException("synthetic status failure"));
+        try {
+            HttpDownloadUtil.configureAndReadStatus(connection);
+            org.junit.Assert.fail("Status read failure must not keep a socket alive");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("synthetic status failure"));
+        }
+        verify(connection).connect();
+        verify(connection).disconnect();
+    }
+
+    @Test
+    public void runtimeNetworkFailureAlsoDisconnectsSafely() throws Exception {
+        HttpURLConnection connection = mock(HttpURLConnection.class);
+        doThrow(new SecurityException("synthetic network permission loss"))
+                .when(connection).connect();
+        try {
+            HttpDownloadUtil.configureAndReadStatus(connection);
+            org.junit.Assert.fail("Android network error should propagate safely");
+        } catch (SecurityException expected) {
+            // The caller will fail closed and release its remaining resources.
+        }
+        verify(connection).disconnect();
+    }
+
+    @Test
+    public void successfulHttpStatusRemainsOwnedByDownloadCaller() throws Exception {
+        HttpURLConnection connection = mock(HttpURLConnection.class);
+        when(connection.getResponseCode()).thenReturn(200);
+        assertEquals(200, HttpDownloadUtil.configureAndReadStatus(connection));
+        verify(connection).connect();
+        verify(connection, never()).disconnect();
+    }
 
     @Test
     public void readLimitedTextReturnsContentWithinLimit() throws Exception {
@@ -195,6 +252,134 @@ public class HttpDownloadUtilTest {
                 "https://example.test/db/archive.zip",
                 "https://cdn.example.test/db/archive.zip"));
     }
+    @Test
+    public void zeroLengthBulkBinaryReadMakesProgressWithoutLosingData() throws Exception {
+        byte[] bytes = "ABC".getBytes(StandardCharsets.UTF_8);
+        java.io.InputStream unusual = new java.io.InputStream() {
+            int pos;
+            boolean zeroOnce = true;
+
+            @Override
+            public int read(byte[] buffer, int offset, int length) {
+                if (zeroOnce) {
+                    zeroOnce = false;
+                    return 0;
+                }
+                if (pos == bytes.length) return -1;
+                int amount = Math.min(length, bytes.length - pos);
+                System.arraycopy(bytes, pos, buffer, offset, amount);
+                pos += amount;
+                return amount;
+            }
+
+            @Override
+            public int read() {
+                return pos < bytes.length ? bytes[pos++] & 0xff : -1;
+            }
+        };
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        assertEquals(3L, HttpDownloadUtil.copyLimited(unusual, result, 3L));
+        assertEquals("ABC", new String(result.toByteArray(), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void stalledBinaryStreamFailsWithoutFabricatingNullBytes() throws Exception {
+        final int[] bulkCalls = {0};
+        java.io.InputStream stalled = new java.io.InputStream() {
+            @Override
+            public int read(byte[] buffer, int offset, int length) {
+                bulkCalls[0]++;
+                return 0;
+            }
+
+            @Override
+            public int read() {
+                throw new AssertionError(
+                        "A zero-progress stream must not invent a single NUL byte");
+            }
+        };
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try {
+            HttpDownloadUtil.copyLimited(stalled, output,
+                    HttpDownloadUtil.MAX_BINARY_DOWNLOAD_BYTES);
+            org.junit.Assert.fail("Permanently stalled binary stream should fail");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("no progress"));
+        }
+        assertEquals(0, output.size());
+        assertEquals("The detector must be bounded", 4, bulkCalls[0]);
+    }
+
+    @Test
+    public void transientZeroLengthBinaryReadsDoNotLoseValidPayload() throws Exception {
+        byte[] bytes = new byte[]{'A', 0, 'B'};
+        java.io.InputStream intermittent = new ByteArrayInputStream(bytes) {
+            private int zeroReads = 2;
+            @Override
+            public synchronized int read(byte[] b, int off, int len) {
+                if (zeroReads-- > 0) {
+                    return 0;
+                }
+                return super.read(b, off, len);
+            }
+        };
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        assertEquals(bytes.length, HttpDownloadUtil.copyLimited(
+                intermittent, output, bytes.length));
+        org.junit.Assert.assertArrayEquals(bytes, output.toByteArray());
+    }
+
+    @Test
+    public void zeroLengthBulkTextReadMakesProgressWithoutLosingCharacters()
+            throws Exception {
+        StringReader unusual = new StringReader("abc") {
+            boolean zeroOnce = true;
+
+            @Override
+            public int read(char[] chars, int offset, int length) throws IOException {
+                if (zeroOnce) {
+                    zeroOnce = false;
+                    return 0;
+                }
+                return super.read(chars, offset, length);
+            }
+        };
+        assertEquals("abc", HttpDownloadUtil.readLimitedText(unusual, 3));
+    }
+
+    @Test(expected = IOException.class)
+    public void repeatedlyStalledTextReaderFailsWithoutFabricatingNullCharacters()
+            throws Exception {
+        java.io.Reader stalled = new java.io.Reader() {
+            @Override
+            public int read(char[] chars, int offset, int length) {
+                return 0;
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        HttpDownloadUtil.readLimitedText(stalled, 16);
+    }
+
+    @Test(expected = IOException.class)
+    public void zeroLengthBulkReadCannotBypassTextLimit() throws Exception {
+        StringReader unusual = new StringReader("ab") {
+            boolean zeroOnce = true;
+
+            @Override
+            public int read(char[] chars, int offset, int length) throws IOException {
+                if (zeroOnce) {
+                    zeroOnce = false;
+                    return 0;
+                }
+                return super.read(chars, offset, length);
+            }
+        };
+        HttpDownloadUtil.readLimitedText(unusual, 1);
+    }
+
     @Test
     public void binaryStreamAllowsExactByteLimit() throws Exception {
         byte[] input = "12345".getBytes(StandardCharsets.UTF_8);

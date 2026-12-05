@@ -12,6 +12,13 @@ import androidx.test.core.app.ApplicationProvider;
 
 import org.joda.time.Duration;
 
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
 import com.j256.ormlite.dao.Dao;
 
 import java.lang.reflect.Field;
@@ -55,6 +62,38 @@ public class HtmlCacheManagerTest {
         }
         DB.init(ApplicationProvider.getApplicationContext());
         DB.dropAndCreateDatabase();
+    }
+
+    @Test
+    public void simultaneousCacheAccessReturnsOneSharedDaoOwner() throws Exception {
+        final int workers = 12;
+        ExecutorService pool = Executors.newFixedThreadPool(workers);
+        CountDownLatch ready = new CountDownLatch(workers);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            java.util.List<Future<HtmlCacheManager>> results = new java.util.ArrayList<>();
+            Callable<HtmlCacheManager> task = () -> {
+                ready.countDown();
+                if (!start.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Concurrent cache test could not start");
+                }
+                return HtmlCacheManager.getInstance();
+            };
+            for (int i = 0; i < workers; i++) {
+                results.add(pool.submit(task));
+            }
+            assertTrue("All cache readers should start together",
+                    ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+            HtmlCacheManager singleton = HtmlCacheManager.getInstance();
+            for (Future<HtmlCacheManager> result : results) {
+                assertTrue("Clinical HTML cache must have a single owner",
+                        singleton == result.get(5, TimeUnit.SECONDS));
+            }
+        } finally {
+            start.countDown();
+            pool.shutdownNow();
+        }
     }
 
     @Test
@@ -250,6 +289,35 @@ public class HtmlCacheManagerTest {
         assertNull(HtmlCacheManager.patientCacheKey(-5L, "https://example.test/leaflet"));
         assertNull(HtmlCacheManager.patientCacheKey(7L, null));
         assertNull(HtmlCacheManager.patientCacheKey(7L, ""));
+    }
+
+    @Test
+    public void unknownLegacyCacheIdentityIsNeitherDeletedNorAdoptedOnReadOrWrite()
+            throws Exception {
+        String requested = "https://example.test/synthetic-legacy-unknown-owner";
+        String original = "Synthetic historical document with unknown URL";
+        Dao<HtmlCacheEntry, Long> dao = DB.helper().getDao(HtmlCacheEntry.class);
+        HtmlCacheEntry oldEntry = new HtmlCacheEntry(
+                requested.hashCode(), null, new Date(), original,
+                Duration.standardMinutes(20).getMillis());
+        assertEquals(1, dao.create(oldEntry));
+        assertTrue(oldEntry.getId() != null && oldEntry.getId() > 0L);
+
+        HtmlCacheManager cache = HtmlCacheManager.getInstance();
+        assertNull("Unknown legacy URL must never be displayed", cache.get(requested));
+        assertFalse("Unknown legacy URL must never be reported cached",
+                cache.isCached(requested));
+        assertFalse("Hash equality alone must not reassign another owner's data",
+                cache.put(requested, "New synthetic document",
+                        Duration.standardMinutes(20)));
+
+        HtmlCacheEntry persisted = dao.queryForId(oldEntry.getId());
+        assertTrue("Read/write must not delete the unidentifiable document",
+                persisted != null);
+        assertNull("Read/write must not adopt a new URL without identity proof",
+                persisted.getUrl());
+        assertEquals(original, persisted.getData());
+        assertEquals(requested.hashCode(), (int) persisted.getHashCode());
     }
 
     @Test
