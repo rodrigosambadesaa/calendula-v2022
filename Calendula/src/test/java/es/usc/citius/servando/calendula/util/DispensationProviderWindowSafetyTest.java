@@ -71,4 +71,28 @@ public class DispensationProviderWindowSafetyTest {
                     tomorrow, recommended.first);
         }
     }
+
+    @Test
+    public void cachedRecommendationCannotSurviveCalendarDayChange() {
+        LocalDate monday = new LocalDate(2026, 11, 2);
+        DateTime start = monday.toDateTimeAtStartOfDay();
+        DispensationInfoStore store = new DispensationInfoStore(
+                Collections.singletonList(window(start, start.plusDays(1))));
+        assertEquals(monday, store.getBestDay(monday.minusDays(1)).first);
+        assertNull("Only future eligible days may be recommended", store.getBestDay(monday));
+        assertNull(store.getBestDay(monday.plusDays(1)));
+    }
+
+    @Test
+    public void recommendationIsRecomputedAfterDispensationOrCallerMutation() {
+        LocalDate monday = new LocalDate(2026, 11, 2);
+        DateTime start = monday.toDateTimeAtStartOfDay();
+        DispensationInfoEntity med = window(start, start.plusDays(1));
+        DispensationInfoStore store = new DispensationInfoStore(Collections.singletonList(med));
+        LocalDate today = monday.minusDays(1);
+        store.getBestDay(today).second.clear();
+        assertEquals(1, store.getBestDay(today).second.size());
+        med.setDispensed(true);
+        assertNull(store.getBestDay(today));
+    }
 }

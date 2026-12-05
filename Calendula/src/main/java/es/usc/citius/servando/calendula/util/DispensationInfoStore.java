@@ -44,7 +44,6 @@ public class DispensationInfoStore {
     private List<DispensationInfoEntity> dispensationInfoList;
     private Map<LocalDate, List<DispensationInfoEntity>> pickupsMap = new HashMap<>();
     private Map<LocalDate, List<DispensationInfoEntity>> pickupsEndMap = new HashMap<>();
-    private Pair<LocalDate, List<DispensationInfoEntity>> bestDay;
 
     public DispensationInfoStore(List<DispensationInfoEntity> dispensationInfoList) {
         if (dispensationInfoList == null) {
@@ -61,7 +60,6 @@ public class DispensationInfoStore {
                 throw new IllegalArgumentException("Provider dispensation interval is missing");
             }
         }
-        this.bestDay = null;
         Collections.sort(this.dispensationInfoList, DispensationInfoEntity.DispensationEntityComparator.getInstance());
         pickupsMap.clear();
 
@@ -115,16 +113,19 @@ public class DispensationInfoStore {
     }
 
     public Pair<LocalDate, List<DispensationInfoEntity>> getBestDay() {
+        return getBestDay(LocalDate.now());
+    }
 
-        if (this.bestDay != null) {
-            return this.bestDay;
+    // Recalculate on every request: the calendar may remain open across
+    // midnight or a pickup may have been marked dispensed since the last read.
+    Pair<LocalDate, List<DispensationInfoEntity>> getBestDay(LocalDate today) {
+        if (today == null) {
+            return null;
         }
-
         HashMap<LocalDate, List<DispensationInfoEntity>> bestDays = new HashMap<>();
-        if (dispensationInfoList.size() > 0) {
-            LocalDate today = LocalDate.now();
-            LocalDate first = LocalDate.now();
-            LocalDate now = LocalDate.now().minusDays(MAX_DAYS);
+        if (!dispensationInfoList.isEmpty()) {
+            LocalDate first = today;
+            LocalDate now = today.minusDays(MAX_DAYS);
 
             if (now.getDayOfWeek() == DateTimeConstants.SUNDAY) {
                 now = now.plusDays(1);
@@ -140,7 +141,7 @@ public class DispensationInfoStore {
 
             for (int i = 0; i < 10; i++) {
                 LocalDate d = first.plusDays(i);
-                if (!d.isAfter(today) && d.getDayOfWeek() != DateTimeConstants.SUNDAY) {
+                if (!d.isAfter(today) || d.getDayOfWeek() == DateTimeConstants.SUNDAY) {
                     // only take care of days after today that are not sundays
                     continue;
                 }
@@ -164,8 +165,7 @@ public class DispensationInfoStore {
             // checks above. Moving a Sunday candidate to Saturday without
             // rechecking every medication interval can recommend medicines
             // before their authorized pickup windows and lose their list.
-            this.bestDay = chooseBestNonSundayPickup(bestDays);
-            return this.bestDay;
+            return chooseBestNonSundayPickup(bestDays);
         }
 
         return null;
