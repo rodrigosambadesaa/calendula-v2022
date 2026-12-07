@@ -130,6 +130,36 @@ public class FileUtilsTest {
     }
 
     @Test
+    public void emptyBundledArchivePreservesExistingCacheAndLeavesNoStage() throws Exception {
+        File cache = temp.newFolder("cache");
+        File original = new File(cache, "AEMPS.zip");
+        write(original, "previous complete catalog");
+        for (String name : new String[]{"AEMPS.zip", "new.zip"}) {
+            try {
+                FileUtils.copyAssetToCache(new ByteArrayInputStream(new byte[0]), cache, name);
+                fail("An empty bundled database must not be installed");
+            } catch (IOException expected) {
+                assertTrue(expected.getMessage().contains("empty"));
+            }
+            assertEquals("previous complete catalog", read(original));
+            assertEquals(1, cache.listFiles().length);
+        }
+    }
+
+    @Test
+    public void nulInFilenameIsRejectedBeforeStaging() throws Exception {
+        File cache = temp.newFolder("cache");
+        try {
+            FileUtils.copyAssetToCache(new ByteArrayInputStream(new byte[]{1}), cache,
+                    "AEMPS" + (char) 0 + ".zip");
+            fail("Invalid filename must not reach filesystem installation");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("Invalid private asset"));
+        }
+        assertEquals(0, cache.listFiles().length);
+    }
+
+    @Test
     public void invalidNameCannotEscapePrivateCacheOrModifyAnotherFile() throws Exception {
         File cache = temp.newFolder("cache");
         File outside = temp.newFile("sensitive.txt");
