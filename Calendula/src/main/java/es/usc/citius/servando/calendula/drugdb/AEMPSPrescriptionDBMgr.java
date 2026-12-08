@@ -113,12 +113,81 @@ public class AEMPSPrescriptionDBMgr extends PrescriptionDBMgr {
             return originalName;
         }
 
-        final String dose = rawDose.trim();
-        final String doseFirstPart = dose.contains(" ") ? dose.split(" ")[0] : dose;
-
-        if (originalName.contains(doseFirstPart)) {
-            int index = originalName.indexOf(doseFirstPart);
-            return originalName.substring(0, index);
+        final String[] doseParts = rawDose.trim().split("\\s+", 2);
+        // A bare number is not sufficient evidence of a dose: it can be part
+        // of a medicine's name. Require a matching unit before shortening.
+        if (doseParts.length != 2 || !doseParts[0].matches("[0-9]+([.,][0-9]+)?")) {
+            return originalName;
+        }
+        final String doseToken = doseParts[0];
+        final String doseUnit = doseParts[1].split("\\s+", 2)[0];
+        // Do not treat an incomplete, whitespace-separated concentration unit
+        // as a simple dose. Preserve the full name when the unit is ambiguous.
+        if (doseParts[1].substring(doseUnit.length()).trim().startsWith("/")) {
+            return originalName;
+        }
+        // The numeric part of a dose may also occur inside a brand or a
+        // different strength (e.g. B12 with dose "12 mg", or 100 mg when the
+        // selected dose is "10 mg"). Never truncate at such substrings.
+        int index = originalName.indexOf(doseToken);
+        while (index >= 0) {
+            final int end = index + doseToken.length();
+            boolean leftBoundary = index == 0
+                    || !Character.isLetterOrDigit(originalName.charAt(index - 1));
+            boolean rightBoundary = end == originalName.length()
+                    || !Character.isDigit(originalName.charAt(end));
+            // "1" must not match the beginning of a decimal strength "1.5".
+            boolean decimalContinuation = end + 1 < originalName.length()
+                    && (originalName.charAt(end) == '.'
+                            || originalName.charAt(end) == ',')
+                    && Character.isDigit(originalName.charAt(end + 1));
+            // Likewise, "5" is not a standalone dose in "1.5" or "1,5".
+            boolean decimalPrefix = index >= 2
+                    && (originalName.charAt(index - 1) == '.'
+                            || originalName.charAt(index - 1) == ',')
+                    && Character.isDigit(originalName.charAt(index - 2));
+            int unitStart = end;
+            while (unitStart < originalName.length()
+                    && Character.isWhitespace(originalName.charAt(unitStart))) {
+                unitStart++;
+            }
+            final int unitEnd = unitStart + doseUnit.length();
+            // Whitespace around a slash does not turn a concentration into a
+            // standalone strength. Also reject a number in its denominator.
+            int afterUnit = unitEnd;
+            while (afterUnit < originalName.length()
+                    && (Character.isWhitespace(originalName.charAt(afterUnit))
+                        || Character.isSpaceChar(originalName.charAt(afterUnit)))) {
+                afterUnit++;
+            }
+            int beforeDose = index - 1;
+            while (beforeDose >= 0
+                    && (Character.isWhitespace(originalName.charAt(beforeDose))
+                        || Character.isSpaceChar(originalName.charAt(beforeDose)))) {
+                beforeDose--;
+            }
+            boolean concentrationContinuation = afterUnit < originalName.length()
+                    && originalName.charAt(afterUnit) == '/';
+            boolean concentrationDenominator = beforeDose >= 0
+                    && originalName.charAt(beforeDose) == '/';
+            // Do not mistake "5FU", "5 PLUS", or 5 mg/ml for 5 mg.
+            // Compact spellings such as 5mg remain supported.
+            boolean matchingUnit = unitEnd <= originalName.length()
+                    && originalName.regionMatches(true, unitStart, doseUnit, 0, doseUnit.length())
+                    && (unitEnd == originalName.length()
+                        || (!Character.isLetterOrDigit(originalName.charAt(unitEnd))
+                            && originalName.charAt(unitEnd) != '/'
+                            && originalName.charAt(unitEnd) != 'µ'
+                            && originalName.charAt(unitEnd) != 'μ'));
+            if (index > 0 && leftBoundary && rightBoundary && matchingUnit
+                    && !decimalContinuation && !decimalPrefix
+                    && !concentrationContinuation && !concentrationDenominator) {
+                String displayName = originalName.substring(0, index).trim();
+                if (!displayName.isEmpty()) {
+                    return displayName;
+                }
+            }
+            index = originalName.indexOf(doseToken, index + doseToken.length());
         }
         return originalName;
     }
