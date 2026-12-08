@@ -6,7 +6,6 @@ import devliving.online.securedpreferencestore.DefaultRecoveryHandler
 import devliving.online.securedpreferencestore.SecuredPreferenceStore
 import es.usc.citius.servando.calendula.util.LogUtil
 import es.usc.citius.servando.calendula.util.PreferenceUtils
-import java.lang.ref.WeakReference
 
 /**
  * Abstracts access to encryption features: makes SecuredVault behave as normal prefs, and encryption noop, if it's not initialized (such as for testing)
@@ -21,10 +20,14 @@ class SecurityProvider {
         private const val STORE_PREFIX = "vault_pref"
         private const val SEED_KEY = "CalendulaVault"
 
+        @Volatile
         private var securedPrefStore: SecuredPreferenceStore? = null
-        private var encryptionProvider: WeakReference<EncryptionProvider>? = null
+        // The application owns this provider for the lifetime of the store.
+        // A WeakReference can be cleared between database conversions.
+        private var encryptionProvider: EncryptionProvider? = null
 
         @JvmStatic
+        @Synchronized
         fun init(ctx: Context) {
             SecuredPreferenceStore.init(
                 ctx.applicationContext,
@@ -40,21 +43,22 @@ class SecurityProvider {
         fun isAvailable(): Boolean = securedPrefStore != null
 
         @JvmStatic
+        @Synchronized
         fun getEncryptionProvider(): EncryptionProvider {
 
             if (encryptionProvider == null) {
                 encryptionProvider = if (isAvailable()) {
-                    WeakReference(LibraryEncryptionProvider(securedPrefStore!!.encryptionManager))
+                    LibraryEncryptionProvider(securedPrefStore!!.encryptionManager)
                 } else {
                     LogUtil.w(
                         TAG,
                         "getEncryptionProvider: SecurityProvider not initialized! Not using encryption. Is this what you want?"
                     )
-                    WeakReference(NoopEncryptionProvider())
+                    NoopEncryptionProvider()
                 }
             }
 
-            return encryptionProvider!!.get()!!
+            return checkNotNull(encryptionProvider)
         }
 
         fun getPreferences(): SharedPreferences {
