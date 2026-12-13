@@ -73,6 +73,46 @@ public class InstallationSmokeTest {
     }
 
     @Test
+    public void realEncryptionProviderRoundTripsSyntheticDataAndRejectsMalformedEnvelope() {
+        // BaseModule initializes the actual secure store on Android. Never
+        // accept a NoopEncryptionProvider as evidence of real encryption.
+        es.usc.citius.servando.calendula.util.security.EncryptionProvider provider =
+                es.usc.citius.servando.calendula.util.security.SecurityProvider
+                        .getEncryptionProvider();
+        assertTrue(provider instanceof
+                es.usc.citius.servando.calendula.util.security.LibraryEncryptionProvider);
+
+        String plaintext = "Synthetic encryption fixture: á ñ 漢字";
+        String encrypted = provider.encrypt(plaintext);
+        assertNotNull(encrypted);
+        assertFalse("Secure data must not be stored in plaintext",
+                encrypted.equals(plaintext));
+        String[] parts = encrypted.split("\\]", -1);
+        assertTrue(parts.length == 2 || parts.length == 3);
+        for (String part : parts) {
+            assertFalse(part.isEmpty());
+            assertEquals(part, android.util.Base64.encodeToString(
+                    android.util.Base64.decode(part, android.util.Base64.NO_WRAP),
+                    android.util.Base64.NO_WRAP));
+        }
+
+        // Test actual library ciphertext without persisting any patient data.
+        assertEquals(plaintext, provider.decrypt(encrypted));
+        for (int i = 0; i < 10; i++) {
+            org.junit.Assert.assertSame(provider,
+                    es.usc.citius.servando.calendula.util.security.SecurityProvider
+                            .getEncryptionProvider());
+        }
+        try {
+            provider.decrypt(encrypted + "]");
+            org.junit.Assert.fail("Trailing empty field must not be silently discarded");
+        } catch (IllegalArgumentException expected) {
+            // The malformed envelope is rejected before library decryption.
+        }
+        assertEquals(plaintext, provider.decrypt(encrypted));
+    }
+
+    @Test
     public void instrumentationCanAccessInstalledApp() {
         Context context = targetContext();
         assertNotNull(context);
