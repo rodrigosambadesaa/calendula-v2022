@@ -327,7 +327,7 @@ dependencies {
     implementation 'com.github.javiersantos:MaterialStyledDialogs:2.0'
 
     // GIF ImageView
-    implementation 'pl.droidsonroids.gif:android-gif-drawable:1.2.32'
+    implementation 'pl.droidsonroids.gif:android-gif-drawable:1.2.33'
 
     // Icons
     implementation 'com.mikepenz:community-material-typeface:2.7.94.1@aar'
